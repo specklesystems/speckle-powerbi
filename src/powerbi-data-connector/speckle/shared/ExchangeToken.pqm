@@ -57,10 +57,10 @@
         LegacyGraphQLQuery = "mutation CreateApiToken($token: ApiTokenCreateInput!) {
             apiTokenCreate(token: $token)
         }",
-        LegacyGraphQLVariables = [
+        ApiTokenVariables = (tokenScopes as list) => [
             token = [
                 name = TokenName,
-                scopes = scopes,
+                scopes = tokenScopes,
                 lifespan = TokenLifespanMs,
                 limitResources = {[
                     type = "project",
@@ -68,6 +68,24 @@
                 ]}
             ]
         ],
+        LegacyGraphQLVariables = ApiTokenVariables(scopes),
+
+        // A server that names scopes by action refuses the group:key names above as
+        // "Not valid scopes or actions". These are what each one stood for there (ENG-11871).
+        ActionScopesByLegacyScope = [
+            #"streams:read" = {
+                "project.core.read",
+                "project.version.read",
+                "project.dataLoad.invoke",
+                "project.savedView.read",
+                "workspace.blob.read"
+            },
+            #"profile:read" = {"user.profile.read"},
+            #"users:read" = {"server.user.read"}
+        ],
+        ActionScopes = List.Distinct(
+            List.Combine(List.Transform(scopes, each Record.FieldOrDefault(ActionScopesByLegacyScope, _, {})))
+        ),
 
         // Helper: execute a GraphQL query with variables and extract token
         ExecuteGraphQL = (query as text, variables as record, extractToken as function) =>
@@ -121,14 +139,23 @@
                 else
                     [Success = false, Token = null, ErrorMessage = null],
 
-                finalResult = if newResult[Success] then
+                legacyResult = if newResult[Success] then
                     newResult
                 else
                     try ExecuteGraphQL(
                         LegacyGraphQLQuery,
                         LegacyGraphQLVariables,
                         each [data][apiTokenCreate]
-                    ) otherwise [Success = false, Token = null, ErrorMessage = "Token exchange request failed"]
+                    ) otherwise [Success = false, Token = null, ErrorMessage = "Token exchange request failed"],
+
+                finalResult = if legacyResult[Success] or List.IsEmpty(ActionScopes) then
+                    legacyResult
+                else
+                    try ExecuteGraphQL(
+                        LegacyGraphQLQuery,
+                        ApiTokenVariables(ActionScopes),
+                        each [data][apiTokenCreate]
+                    ) otherwise legacyResult
             in
                 finalResult
     in
