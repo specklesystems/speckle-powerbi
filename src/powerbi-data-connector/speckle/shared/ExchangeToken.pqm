@@ -70,8 +70,9 @@
         ],
         LegacyGraphQLVariables = ApiTokenVariables(scopes),
 
-        // A server that names scopes by action refuses the group:key names above as
-        // "Not valid scopes or actions". These are what each one stood for there (ENG-11871).
+        // A server that names scopes by action refuses the group:key names above. Each maps to
+        // the actions the limited token's own requests need, not to everything the name granted,
+        // so the token stays as narrow as it can (ENG-11871).
         ActionScopesByLegacyScope = [
             #"streams:read" = {
                 "project.core.read",
@@ -86,6 +87,12 @@
         ActionScopes = List.Distinct(
             List.Combine(List.Transform(scopes, each Record.FieldOrDefault(ActionScopesByLegacyScope, _, {})))
         ),
+
+        // Only this refusal says the server wants action names. Any other failure keeps its own
+        // error and sends nothing more (ENG-11871).
+        ScopeNamesRefused = (result as record) =>
+            result[ErrorMessage] <> null
+                and Text.StartsWith(result[ErrorMessage], "Not valid scopes or actions"),
 
         // Helper: execute a GraphQL query with variables and extract token
         ExecuteGraphQL = (query as text, variables as record, extractToken as function) =>
@@ -148,7 +155,10 @@
                         each [data][apiTokenCreate]
                     ) otherwise [Success = false, Token = null, ErrorMessage = "Token exchange request failed"],
 
-                finalResult = if legacyResult[Success] or List.IsEmpty(ActionScopes) then
+                finalResult = if legacyResult[Success]
+                    or List.IsEmpty(ActionScopes)
+                    or not ScopeNamesRefused(legacyResult)
+                then
                     legacyResult
                 else
                     try ExecuteGraphQL(
